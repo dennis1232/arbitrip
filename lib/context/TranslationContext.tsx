@@ -1,17 +1,16 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, Suspense } from "react";
-import axios from "axios";
 import { type Locale, LOCALES, LOCALE_LABELS } from "../i18n";
 import { useLocale } from "../hooks/useLocale";
+import {
+  fetchTranslations,
+  mergeTranslationResponse,
+  resolveTranslation,
+} from "../services/translationService";
 
 export type { Locale };
 export { LOCALES, LOCALE_LABELS };
-
-function interpolate(text: string, params?: Record<string, string>): string {
-  if (!params) return text;
-  return text.replace(/\{(\w+)\}/g, (_, key) => params[key] ?? `{${key}}`);
-}
 
 interface TranslationContextValue {
   locale: Locale;
@@ -38,17 +37,8 @@ function TranslationProviderInner({ children }: { children: React.ReactNode }) {
     if (!pendingTexts.length) return;
 
     try {
-      const { data: translations } = await axios.post<Record<string, string>>("/api/translate", {
-        texts: pendingTexts,
-        locale,
-      });
-      setTranslationCache((prevCache) => {
-        const updatedCache = new Map(prevCache);
-        for (const [sourceText, translatedText] of Object.entries(translations)) {
-          updatedCache.set(`${locale}:${sourceText}`, translatedText);
-        }
-        return updatedCache;
-      });
+      const translations = await fetchTranslations(pendingTexts, locale);
+      setTranslationCache((prev) => mergeTranslationResponse(prev, locale, translations));
     } catch (err) {
       console.error(err);
     }
@@ -57,15 +47,15 @@ function TranslationProviderInner({ children }: { children: React.ReactNode }) {
   const t = useCallback(
     (text: string, params?: Record<string, string>, localeOverride?: Locale): string => {
       const targetLocale = localeOverride ?? locale;
-      if (!text || targetLocale === "en") return interpolate(text, params);
+      const { display, shouldQueue } = resolveTranslation(text, params, targetLocale, translationCache);
 
-      const cachedTranslation = translationCache.get(`${targetLocale}:${text}`);
-      if (cachedTranslation !== undefined) return interpolate(cachedTranslation, params);
+      if (shouldQueue) {
+        pendingTextsRef.current.add(text);
+        if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = setTimeout(flush, 0);
+      }
 
-      pendingTextsRef.current.add(text);
-      if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
-      flushTimerRef.current = setTimeout(flush, 0);
-      return interpolate(text, params);
+      return display;
     },
     [locale, translationCache, flush]
   );
